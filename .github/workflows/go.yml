@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        go: [ '1.15', '>=1.5 <2']
+        go: [ '1.21', 'stable' ]
     steps:
     - uses: actions/checkout@v3
 
@@ -19,6 +19,9 @@ jobs:
       uses: actions/setup-go@v4
       with:
         go-version: ${{ matrix.go }} 
+
+    - name: Generated code is up to date
+      run: go generate ./... && git diff --exit-code
 
     - name: Build
       run: go build -v ./...

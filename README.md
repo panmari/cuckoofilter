@@ -29,6 +29,27 @@ The paper cited above leaves several parameters to choose. In this implementatio
 With the 16 bit fingerprint size in this repository, you can expect `r ~= 0.0001`.
 [Other implementations](https://github.com/seiflotfy/cuckoofilter) use 8 bit, which correspond to a false positive rate of `r ~= 0.03`.
 
+## v2: choosing a fingerprint size
+
+`github.com/livekit/cuckoofilter/v2` offers filters with 8, 16 or 32 bit fingerprints. The root package is implemented on top of its 16 bit filter and is unchanged.
+
+| Type       | Bytes per entry | False positive rate |
+|------------|-----------------|---------------------|
+| `Filter8`  | 1               | ~3%                 |
+| `Filter16` | 2               | ~1e-4               |
+| `Filter32` | 4               | ~2e-9               |
+
+```golang
+import cuckoo "github.com/livekit/cuckoofilter/v2"
+
+cf := cuckoo.NewFilter32(1000)
+cf.Insert([]byte("pizza"))
+data, _ := cf.MarshalBinary()
+decoded, _ := cuckoo.Decode(data) // returns a cuckoo.Filter of the encoded width
+```
+
+Filters encoded by the root package's `Encode` can be read with `cuckoo.DecodeV1` and written with `(*Filter16).AppendV1`.
+
 ## Example usage
 
 ```golang

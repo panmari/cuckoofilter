@@ -1,24 +1,12 @@
 package cuckoo
 
 import (
-	"encoding/binary"
-	"fmt"
-
-	"github.com/zeebo/wyhash"
+	cuckoo2 "github.com/livekit/cuckoofilter/v2"
 )
-
-// maxCuckooKickouts is the maximum number of times reinsert
-// is attempted.
-const maxCuckooKickouts = 500
 
 // Filter is a probabilistic counter.
 type Filter struct {
-	buckets []bucket
-	count   uint
-	// Bit mask set to len(buckets) - 1. As len(buckets) is always a power of 2,
-	// applying this mask mimics the operation x % len(buckets).
-	bucketIndexMask uint
-	rng             wyhash.RNG
+	f cuckoo2.Filter16
 }
 
 // NewFilter returns a new cuckoofilter suitable for the given number of elements.
@@ -26,40 +14,21 @@ type Filter struct {
 // A capacity of 1000000 is a normal default, which allocates
 // about ~2MB on 64-bit machines.
 func NewFilter(numElements uint) *Filter {
-	paddedNumElements := getNextPow2(uint64(numElements/bucketSize)) * bucketSize
-	if float64(numElements)/float64(paddedNumElements) > 0.96 {
-		paddedNumElements <<= 1
-	}
-	return NewFilterWithoutPadding(paddedNumElements)
+	return &Filter{f: *cuckoo2.NewFilter16(int(numElements))}
 }
 
 func NewFilterWithoutPadding(numElements uint) *Filter {
-	numBuckets := getNextPow2(uint64(numElements / bucketSize))
-	if numBuckets == 0 {
-		numBuckets = 1
-	}
-	buckets := make([]bucket, numBuckets)
-	return &Filter{
-		buckets:         buckets,
-		count:           0,
-		bucketIndexMask: numBuckets - 1,
-	}
+	return &Filter{f: *cuckoo2.NewFilter16Unpadded(int(numElements))}
 }
 
 // Lookup returns true if data is in the filter.
 func (cf *Filter) Lookup(data []byte) bool {
-	i1, fp := getIndexAndFingerprint(data, cf.bucketIndexMask)
-	i2 := getAltIndex(fp, i1, cf.bucketIndexMask)
-	// Probe both buckets unconditionally so the two loads can overlap.
-	return (findValue(uint64(cf.buckets[i1]), uint16(fp)) | findValue(uint64(cf.buckets[i2]), uint16(fp))) != 0
+	return cf.f.Lookup(data)
 }
 
 // Reset removes all items from the filter, setting count to 0.
 func (cf *Filter) Reset() {
-	for i := range cf.buckets {
-		cf.buckets[i].reset()
-	}
-	cf.count = 0
+	cf.f.Reset()
 }
 
 // Insert data into the filter. Returns false if insertion failed. In the resulting state, the filter
@@ -67,103 +36,34 @@ func (cf *Filter) Reset() {
 // * Deletes are not guaranteed to work
 // To increase success rate of inserts, create a larger filter.
 func (cf *Filter) Insert(data []byte) bool {
-	i1, fp := getIndexAndFingerprint(data, cf.bucketIndexMask)
-	if cf.insert(fp, i1) {
-		return true
-	}
-	i2 := getAltIndex(fp, i1, cf.bucketIndexMask)
-	if cf.insert(fp, i2) {
-		return true
-	}
-	if cf.rng.Uint64()&1 == 0 {
-		return cf.reinsert(fp, i1)
-	} else {
-		return cf.reinsert(fp, i2)
-	}
-}
-
-func (cf *Filter) insert(fp fingerprint, i uint) bool {
-	if cf.buckets[i].insert(fp) {
-		cf.count++
-		return true
-	}
-	return false
-}
-
-func (cf *Filter) reinsert(fp fingerprint, i uint) bool {
-	for k := 0; k < maxCuckooKickouts; k++ {
-		j := cf.rng.Uint64() & (bucketSize - 1)
-		// Swap fingerprint with bucket entry.
-		fp = cf.buckets[i].swap(j, fp)
-
-		// Move kicked out fingerprint to alternate location.
-		i = getAltIndex(fp, i, cf.bucketIndexMask)
-		if cf.insert(fp, i) {
-			return true
-		}
-	}
-	return false
+	return cf.f.Insert(data)
 }
 
 // Delete data from the filter. Returns true if the data was found and deleted.
 func (cf *Filter) Delete(data []byte) bool {
-	i1, fp := getIndexAndFingerprint(data, cf.bucketIndexMask)
-	i2 := getAltIndex(fp, i1, cf.bucketIndexMask)
-	return cf.delete(fp, i1) || cf.delete(fp, i2)
-}
-
-func (cf *Filter) delete(fp fingerprint, i uint) bool {
-	if cf.buckets[i].delete(fp) {
-		cf.count--
-		return true
-	}
-	return false
+	return cf.f.Delete(data)
 }
 
 // Count returns the number of items in the filter.
 func (cf *Filter) Count() uint {
-	return cf.count
+	return uint(cf.f.Count())
 }
 
 // LoadFactor returns the fraction slots that are occupied.
 func (cf *Filter) LoadFactor() float64 {
-	return float64(cf.count) / float64(len(cf.buckets)*bucketSize)
+	return cf.f.LoadFactor()
 }
-
-const bytesPerBucket = bucketSize * fingerprintSizeBits / 8
 
 // Encode returns a byte slice representing a Cuckoofilter.
 func (cf *Filter) Encode() []byte {
-	buf := make([]byte, 0, len(cf.buckets)*bytesPerBucket+8)
-	for _, b := range cf.buckets {
-		buf = binary.LittleEndian.AppendUint64(buf, uint64(b))
-	}
-	buf = binary.LittleEndian.AppendUint64(buf, uint64(cf.rng))
-	return buf
+	return cf.f.AppendV1(nil)
 }
 
 // Decode returns a Cuckoofilter from a byte slice created using Encode.
 func Decode(data []byte) (*Filter, error) {
-	numBuckets := (len(data) - 8) / bytesPerBucket
-	if numBuckets < 1 {
-		return nil, fmt.Errorf("bytes can not be smaller than %d, size in bytes is %d", bytesPerBucket, len(data))
+	f, err := cuckoo2.DecodeV1(data)
+	if err != nil {
+		return nil, err
 	}
-	if getNextPow2(uint64(numBuckets)) != uint(numBuckets) {
-		return nil, fmt.Errorf("numBuckets must to be a power of 2, got %d", numBuckets)
-	}
-
-	var count, pos uint
-	buckets := make([]bucket, numBuckets)
-	for i := range buckets {
-		buckets[i] = bucket(binary.LittleEndian.Uint64(data[pos:]))
-		pos += 8
-		count += bucketSize - buckets[i].nullsCount()
-	}
-	rng := binary.LittleEndian.Uint64(data[pos:])
-	return &Filter{
-		buckets:         buckets,
-		count:           count,
-		bucketIndexMask: uint(len(buckets) - 1),
-		rng:             wyhash.RNG(rng),
-	}, nil
+	return &Filter{f: *f}, nil
 }

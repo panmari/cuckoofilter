@@ -2,6 +2,7 @@ package cuckoo
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"math"
 	"math/rand"
@@ -226,13 +227,11 @@ func BenchmarkFilter_Delete(b *testing.B) {
 		b.Run(fmt.Sprint(size), func(b *testing.B) {
 			f := NewFilter(size)
 			lk := lookupKeys(b, f, size)
-			snapshot := append([]bucket(nil), f.buckets...)
-			count := f.count
+			snapshot := f.Encode()
 			b.ResetTimer()
 			for i := 0; i < b.N; {
 				b.StopTimer()
-				copy(f.buckets, snapshot)
-				f.count = count
+				f, _ = Decode(snapshot)
 				b.StartTimer()
 				for _, k := range lk {
 					f.Delete(k)
@@ -310,7 +309,7 @@ func TestEncodeDecode(t *testing.T) {
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
 	}
-	if !cmp.Equal(cf, got, cmp.AllowUnexported(Filter{})) {
+	if !bytes.Equal(got.Encode(), encoded) || got.Count() != cf.Count() {
 		t.Errorf("Decode = %v, want %v, encoded = %v", got, cf, encoded)
 	}
 }
